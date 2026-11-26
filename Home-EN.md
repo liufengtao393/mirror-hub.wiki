@@ -1,19 +1,72 @@
-# 📖 Mirror Hub 아키텍처 원리 및 운영 매뉴얼
+<div align="center">
 
-## 1. 듀얼 트랙 상태 머신 (`sync_state.json`)
-시스템은 루트 디렉터리의 `sync_state.json`을 통해 각 프로젝트의 수명 주기를 정밀하게 추적합니다:
-- `baseline_time`: 프로젝트 최초 등록 시 기록된 UTC 타임스탬프로, '신규 버전'과 '과거 버전'을 구분하는 기준점입니다.
-- `synced_releases`: 미러링이 완료된 태그 목록이며, 이중 중복 방지(장부 확인 + 대상 저장소 실시간 API 확인)가 적용됩니다.
-- `failed_releases`: 네트워크 오류나 시간 초과로 일시 실패한 태그 대기열로, 매 실행 마지막의 구제 단계에서 자동 재시도됩니다.
-- `archived_dead`: `HTTP 404`가 반환되고 전체 네트워크에 공개 백업이 없는 영구 유실 목록으로, 이후 실행에서 자동 건너뜁니다.
-- `history_completed`: 기준 시간 이전의 모든 과거 버전이 오류 없이 동기화되면 자동으로 `true`로 표시됩니다.
+<h1>📘 MIRROR HUB TECHNICAL MANUAL</h1>
+<p><strong>State Machine Contract • Dynamic Circuit Breaker • Binary Chunking • 404 Rescue Protocol</strong></p>
 
-## 2. 3단계 타임아웃 차단 방어선
-GitHub Actions의 단일 작업 6시간 강제 종료 제한을 피하기 위해 3가지 보호 장치가 내장되어 있습니다:
-1. **5시간 메인 루프 차단 (`18000s`)**: 저장소, 릴리스, Docker 태그 반복문 내부에서 실시간으로 시간을 확인하며, 5시간 도달 시 즉시 현재 진행 상황을 저장하고 종료합니다.
-2. **5시간 40분 구제 작업 차단 (`20400s`)**: 재시도 루프를 중단하고 최종 `git push`를 위해 20분의 안전 시간을 확보합니다.
-3. **동적 전송 타임아웃**: 남은 안전 시간에 따라 `timeout` 한도를 동적으로 계산하여 대용량 파일 전송과 글로벌 시간 제한 준수를 동시에 달성합니다.
+<p>
+  <a href="./Home">简体中文</a> &nbsp;•&nbsp;
+  <a href="./Home-zh-TW">繁體中文</a> &nbsp;•&nbsp;
+  <b>English</b> &nbsp;•&nbsp;
+  <a href="./Home-ja">日本語</a> &nbsp;•&nbsp;
+  <a href="./Home-ko">한국어</a>
+</p>
 
-## 3. 자주 묻는 질문 (FAQ)
-- **일부 파일이 `.part_000`으로 분할된 이유는 무엇인가요?**: GitHub의 단일 파일 2GB 제한을 우회하기 위해 `1900MB`를 초과하는 파일은 자동 분할되며, 해당 릴리스 본문 하단에 병합 명령어가 자동 생성됩니다.
-- **과거 버전 보완 속도를 높이려면 어떻게 하나요?**: `Actions -> Run workflow`를 클릭하고 `batch_size` 값(예: `50`)을 크게 설정하여 실행하면 한 번에 더 많은 과거 버전을 가져옵니다.
+</div>
+
+---
+
+### 1. Release Lifecycle State Machine (FSM)
+
+The engine maintains a deterministic Finite State Machine via `sync_state.json` in the repository root to guarantee idempotency:
+
+```mermaid
+stateDiagram-v2
+    [*] --> Pending: Paginate Upstream Release API
+    Pending --> Synced: Verified & Uploaded
+    Pending --> Failed: Network Error / timeout(124)
+    Failed --> Synced: Rescue Job 3x Retry Succeeded
+    Failed --> Rescued: Upstream HTTP 404 -> Public Mirror Found
+    Rescued --> Synced: Recorded in Ledger
+    Failed --> ArchivedDead: Confirmed HTTP 404 & No Public Mirror
+    ArchivedDead --> [*]: Permanently Skipped
+    Synced --> [*]
+```
+
+---
+
+### 2. Ledger Data Contract (`sync_state.json` Schema)
+
+```json
+{
+  "dify": {
+    "gh_src": "dify-ai/dify",
+    "docker_src": "langgenius/dify-api",
+    "last_repo_push": "2026-11-26T04:00:00Z",
+    "baseline_time": "2026-11-01T00:00:00Z",
+    "history_completed": false,
+    "synced_releases": ["v0.10.0", "v0.9.9"],
+    "failed_releases": [
+      { "tag": "v0.8.5", "pre": "false" }
+    ],
+    "archived_dead": [
+      { "tag": "v0.1.0-alpha", "archived_at": "2026-11-26 04:12:00 UTC", "reason": "Confirmed HTTP 404 & no public mirror" }
+    ],
+    "synced_images": {
+      "latest": { "digest": "sha256:9f86d08...", "sync_time": "2026-11-26 04:15:00 UTC" }
+    }
+  }
+}
+```
+
+---
+
+### 3. Three-Tier Circuit Breaker Model
+
+To strictly prevent GitHub Actions from killing jobs at the `21600s` (6-hour) hard limit, a global monotonic clock `T_start = WORKFLOW_START_EPOCH` governs all steps:
+
+1. **Main Loop Soft Cutoff (`T_main = 18000s` / 5.0h)**:
+   Evaluated continuously inside **outer repo loops**, **inner release loops**, and **Docker tag loops**. Upon breach, `TIMEOUT_TRIGGERED=1` commits current progress atomically before exiting.
+2. **Dynamic Transfer Window (`REM_SEC`)**:
+   Instead of static timeouts, asset transfers compute remaining safe budget dynamically: `REM_SEC = T_limit - (T_now - T_start)`. If `timeout` terminates a download with exit code `124`, `release_assets` is purged immediately to prevent corrupted partial uploads.
+3. **Rescue Hard Cutoff (`T_rescue = 20400s` / 5.67h)**:
+   Halts all retry loops at `20400s`, reserving a guaranteed `1200s` (20-minute) window for `git pull --rebase --autostash` conflict resolution and final ledger push.
