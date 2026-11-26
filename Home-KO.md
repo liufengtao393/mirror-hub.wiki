@@ -1,34 +1,72 @@
-<p align="center">
-  <a href="./Home">🇨🇳 简体中文</a> | <a href="./Home-TW">🇹🇼 繁體中文</a> | <a href="./Home-EN">🇺🇸 English</a> | <a href="./Home-JA">🇯🇵 日本語</a> | <b>🇰🇷 한국어</b>
+<div align="center">
+
+<h1>📘 MIRROR HUB 핵심 기술 매뉴얼</h1>
+<p><strong>상태 머신 계약 • 동적 타임아웃 차단 • 바이너리 분할 • 404 전체 구조 프로토콜</strong></p>
+
+<p>
+  <a href="./Home">简体中文</a> &nbsp;•&nbsp;
+  <a href="./Home-zh-TW">繁體中文</a> &nbsp;•&nbsp;
+  <a href="./Home-en">English</a> &nbsp;•&nbsp;
+  <a href="./Home-ja">日本語</a> &nbsp;•&nbsp;
+  <b>한국어</b>
 </p>
 
-# 📖 OmniMirror Sync Engine 공식 기술 Wiki
-
-**OmniMirror Sync Engine** 지식 베이스에 오신 것을 환영합니다! 본 Wiki는 자동화 미러링 및 재해 복구 시스템의 내부 워크플로우, 토큰 보안 설정, 상태 머신 데이터 구조 및 자가 치유 메커니즘을 상세히 기록합니다.
+</div>
 
 ---
 
-## 🏗️ 시스템 실행 전체 수명 주기 아키텍처
+### 1. Release 수명 주기 상태 머신 (FSM)
 
-GitHub Actions 스케줄링 엔진이 시작될 때마다 다음 **4단계** 폐쇄 루프를 엄격하게 실행합니다：
+루트 디렉터리의 `sync_state.json`을 통해 각 저장소의 유한 상태 머신(FSM)을 관리하여 멱등성을 보장합니다:
 
-```text
-[1. 초기화 단계]     ──> repos.txt 매니페스트 로드 & sync_state.json 원장 파싱
-       │
-[2. 듀얼 트랙 루프]  ──> 소스/Wiki를 pushed_at 차분으로 온디맨드 복제
-       │               ├── 기준 시간【이후】신규 Release ──> 할당량 소모 없이 무조건 즉시 추적
-       │               ├── 기준 시간【이전】과거 Release ──> BATCH_SIZE 단위로 점진적 보완
-       │               └── Docker 이미지 ──> SHA256 Digest 지문 대조 후 변경 시에만 푸시
-       │
-[3. 서킷 브레이커]   ──> 프로젝트별 원자적 커밋 저장 / 5시간 20분 도달 시 우아한 정지
-       │
-[4. 최종 폴백 구간]  ──> 실패 대기열 3회 재시도 ──> HTTP 404 확인 시 전체 네트워크 구조 발동
+```mermaid
+stateDiagram-v2
+    [*] --> Pending: 상위 API 페이지네이션 스캔
+    Pending --> Synced: 검증 통과 & 자산 업로드 성공
+    Pending --> Failed: 네트워크 오류 / timeout(124) 차단
+    Failed --> Synced: 구제 작업 3회 재시도 성공
+    Failed --> Rescued: 상위 HTTP 404 -> 공개 미러 구조 성공
+    Rescued --> Synced: 동기화 장부에 추가 기록
+    Failed --> ArchivedDead: HTTP 404 확정 & 공개 백업 없음
+    ArchivedDead --> [*]: 영구 건너뛰기 및 리소스 절약
+    Synced --> [*]
 ```
 
 ---
 
-## 🚀 빠른 탐색 가이드
+### 2. 상태 장부 데이터 계약 (`sync_state.json` Schema)
 
-* 👉 **1단계**：[Token 권한 및 키 설정](./Token-Setup)에서 `MIRROR_TOKEN` 권한이 완전한지 확인합니다(저장소 자동 생성, Wiki 동기화 및 GHCR 푸시에 필수).
-* 👉 **2단계**：[상태 원장 및 404 구조 메커니즘](./Ledger-and-Rescue)에서 `sync_state.json` 진행률 감사 방법을 확인합니다.
-* 👉 **3단계**：문제가 발생하면 [자주 발생하는 오류 및 해결 가이드](./Troubleshooting)를 참조하세요.
+```json
+{
+  "dify": {
+    "gh_src": "dify-ai/dify",
+    "docker_src": "langgenius/dify-api",
+    "last_repo_push": "2026-11-26T04:00:00Z",
+    "baseline_time": "2026-11-01T00:00:00Z",
+    "history_completed": false,
+    "synced_releases": ["v0.10.0", "v0.9.9"],
+    "failed_releases": [
+      { "tag": "v0.8.5", "pre": "false" }
+    ],
+    "archived_dead": [
+      { "tag": "v0.1.0-alpha", "archived_at": "2026-11-26 04:12:00 UTC", "reason": "Confirmed HTTP 404 & no public mirror" }
+    ],
+    "synced_images": {
+      "latest": { "digest": "sha256:9f86d08...", "sync_time": "2026-11-26 04:15:00 UTC" }
+    }
+  }
+}
+```
+
+---
+
+### 3. 3중 타임아웃 차단 수학 모델 (Circuit Breaker Model)
+
+GitHub Actions의 단일 작업 `21600s`(6시간) 강제 종료 제한을 회피하기 위해 전역 단조 시계 `T_start = WORKFLOW_START_EPOCH`를 사용합니다:
+
+1. **메인 루프 소프트 차단 (`T_main = 18000s` / 5.0h)**：
+   **외부 저장소 루프**, **내부 릴리스 루프**, **Docker 태그 루프** 3곳에서 실시간으로 `T_now - T_start > 18000`을 검사하며, 도달 시 현재 진행 상황을 원자적으로 커밋하고 종료합니다.
+2. **동적 전송 윈도우 (`REM_SEC`)**：
+   고정 타임아웃 대신 남은 안전 예산 `REM_SEC = T_limit - (T_now - T_start)`을 동적으로 계산합니다. `timeout`(종료 코드 `124`)으로 중단되면 임시 폴더를 즉시 삭제하여 **불완전한 파일 업로드를 원천 차단**합니다.
+3. **구제 작업 하드 라인 (`T_rescue = 20400s` / 5.67h)**：
+   도달 시 모든 재시도를 즉시 중단하고 `git pull --rebase --autostash` 및 최종 푸시를 위해 `1200s`(20분)를 확보합니다.
