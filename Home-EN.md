@@ -1,19 +1,19 @@
-# 📖 Mirror Hub Architecture & Operations Guide
+# 📖 Mirror Hub アーキテクチャ原理と運用ガイド
 
-## 1. Dual-Track State Machine (`sync_state.json`)
-The system tracks the exact lifecycle of every repository via `sync_state.json` in the root directory:
-- `baseline_time`: The UTC timestamp recorded when a project is first indexed, separating new releases from historical backfills.
-- `synced_releases`: List of mirrored tags, protected by dual deduplication (state ledger check + live destination API check).
-- `failed_releases`: Queue of tags that failed due to transient network errors or timeouts, automatically retried during the final rescue step.
-- `archived_dead`: Tags confirmed to return `HTTP 404` with no available public mirrors across GitHub, skipped in future runs to save compute time.
-- `history_completed`: Automatically set to `true` once all pre-baseline releases are mirrored with zero pending failures.
+## 1. デュアルトラック状態管理 (`sync_state.json`)
+システムはルートディレクトリの `sync_state.json` を通じて各プロジェクトのライフサイクルを正確に追跡します：
+- `baseline_time`：初回登録時の UTC タイムスタンプ。「新規リリース」と「履歴補完」を分離する基準となります。
+- `synced_releases`：同期完了済みのタグ一覧。台帳チェックとターゲットAPIの二重重複防止機能を備えています。
+- `failed_releases`：ネットワーク変動や時間切れで一時失敗したタグのキュー。各実行の最終救済ステップで自動的に再試行されます。
+- `archived_dead`：`HTTP 404` が確認され、GitHub 上に公開ミラーが存在しない絶版タグのリスト。次回以降はスキップされます。
+- `history_completed`：基準時刻以前の全履歴リリースがエラーなく同期完了すると自動的に `true` に設定されます。
 
-## 2. Three-Tier Timeout Circuit Breakers
-To prevent GitHub Actions from forcefully terminating jobs at the 6-hour mark, three safeguards are enforced:
-1. **5-Hour Main Loop Cutoff (`18000s`)**: Checked inside every repository, release, and Docker tag loop. Saves current progress immediately upon triggering.
-2. **5h 40m Rescue Cutoff (`20400s`)**: Halts retry attempts in the rescue job, reserving 20 minutes for `git pull --rebase` and state commits.
-3. **Dynamic Transfer Timeouts**: Download and upload `timeout` limits scale dynamically with remaining safe execution time, allowing huge files to finish without breaching global limits.
+## 2. 3段階タイムアウト遮断ライン
+GitHub Actions の6時間強制終了制限を回避するため、3つの保護機構が組み込まれています：
+1. **5時間メインループ遮断 (`18000s`)**：リポジトリ、リリース、Dockerタグの各ループ内で経過時間を監視し、5時間に達すると即座に進捗を保存して終了します。
+2. **5時間40分救済タスク遮断 (`20400s`)**：救済リトライを停止し、最終的な `git push` のために20分の安全マージンを確保します。
+3. **動的転送タイムアウト**：残り安全時間に応じて `timeout` 値を自動計算し、大容量ファイルの転送完了と時間厳守を両立します。
 
-## 3. FAQ & Troubleshooting
-- **Why are some files named `.part_000`?**: GitHub enforces a strict 2GB limit per release asset. Files exceeding `1900MB` are automatically split, with merge instructions appended to the release body.
-- **How to speed up historical backfills?**: Go to `Actions -> Run workflow` and increase `batch_size` (e.g., to `50`) to mirror more historical releases per run.
+## 3. よくある質問（FAQ）
+- **一部のファイルが `.part_000` に分割される理由は？**：GitHub の単一ファイル2GB制限を回避するため、`1900MB` を超えるファイルは自動分割され、リリース本文に復元コマンドが追記されます。
+- **履歴補完を高速化するには？**：`Actions -> Run workflow` から `batch_size` の数値（例：`50`）を増やして手動実行してください。
