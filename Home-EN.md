@@ -1,34 +1,19 @@
-<p align="center">
-  <a href="./Home">🇨🇳 简体中文</a> | <a href="./Home-TW">🇹🇼 繁體中文</a> | <b>🇺🇸 English</b> | <a href="./Home-JA">🇯🇵 日本語</a> | <a href="./Home-KO">🇰🇷 한국어</a>
-</p>
+# 📖 Mirror Hub Architecture & Operations Guide
 
-# 📖 OmniMirror Sync Engine Official Wiki
+## 1. Dual-Track State Machine (`sync_state.json`)
+The system tracks the exact lifecycle of every repository via `sync_state.json` in the root directory:
+- `baseline_time`: The UTC timestamp recorded when a project is first indexed, separating new releases from historical backfills.
+- `synced_releases`: List of mirrored tags, protected by dual deduplication (state ledger check + live destination API check).
+- `failed_releases`: Queue of tags that failed due to transient network errors or timeouts, automatically retried during the final rescue step.
+- `archived_dead`: Tags confirmed to return `HTTP 404` with no available public mirrors across GitHub, skipped in future runs to save compute time.
+- `history_completed`: Automatically set to `true` once all pre-baseline releases are mirrored with zero pending failures.
 
-Welcome to the **OmniMirror Sync Engine** knowledge base! This Wiki documents the underlying orchestration workflow, token security setup, state machine data schemas, and self-healing disaster recovery mechanisms.
+## 2. Three-Tier Timeout Circuit Breakers
+To prevent GitHub Actions from forcefully terminating jobs at the 6-hour mark, three safeguards are enforced:
+1. **5-Hour Main Loop Cutoff (`18000s`)**: Checked inside every repository, release, and Docker tag loop. Saves current progress immediately upon triggering.
+2. **5h 40m Rescue Cutoff (`20400s`)**: Halts retry attempts in the rescue job, reserving 20 minutes for `git pull --rebase` and state commits.
+3. **Dynamic Transfer Timeouts**: Download and upload `timeout` limits scale dynamically with remaining safe execution time, allowing huge files to finish without breaching global limits.
 
----
-
-## 🏗️ System Execution Lifecycle
-
-Every time the GitHub Actions orchestration engine triggers, it strictly executes the following **4-phase closed loop**:
-
-```text
-[1. Initialization] ──> Load repos.txt manifest & parse sync_state.json ledger
-       │
-[2. Dual-Track Loop] ──> On-demand Git/Wiki mirror via pushed_at diff
-       │               ├── Releases AFTER baseline_time  ──> Zero-quota instant fast-track
-       │               ├── Releases BEFORE baseline_time ──> Progressive backfill by BATCH_SIZE
-       │               └── Docker Images ──> Verify SHA256 Digest, push only on changes
-       │
-[3. Circuit Breaker] ──> Per-project atomic commit / graceful exit at 5h20m to prevent timeout
-       │
-[4. Final Fallback]  ──> Retry failed queue 3x ──> Trigger network-wide 404 rescue salvage
-```
-
----
-
-## 🚀 Quick Navigation
-
-* 👉 **Step 1**: Visit [Token Setup](./Token-Setup) to verify `MIRROR_TOKEN` permissions (required for auto-repo creation, Wiki mirroring, and GHCR pushes).
-* 👉 **Step 2**: Visit [Ledger and 404 Rescue](./Ledger-and-Rescue) to audit progress inside `sync_state.json`.
-* 👉 **Step 3**: Check [Troubleshooting](./Troubleshooting) for common error resolution and manual overrides.
+## 3. FAQ & Troubleshooting
+- **Why are some files named `.part_000`?**: GitHub enforces a strict 2GB limit per release asset. Files exceeding `1900MB` are automatically split, with merge instructions appended to the release body.
+- **How to speed up historical backfills?**: Go to `Actions -> Run workflow` and increase `batch_size` (e.g., to `50`) to mirror more historical releases per run.
