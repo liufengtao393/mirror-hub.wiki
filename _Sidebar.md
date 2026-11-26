@@ -1,14 +1,17 @@
-### 🌐 Languages / 多语言切换
-* 🇨🇳 [简体中文文档](./Home)
-* 🇹🇼 [繁體中文文檔](./Home-TW)
-* 🇺🇸 [English Docs](./Home-EN)
-* 🇯🇵 [日本語ドキュメント](./Home-JA)
-* 🇰🇷 [한국어 문서](./Home-KO)
+### ⚡ MIRROR HUB 导航
+
+* **🌍 多语言技术手册**
+  * [🇨🇳 简体中文手册](./Home)
+  * [🇹🇼 繁體中文手冊](./Home-zh-TW)
+  * [🇺🇸 English Manual](./Home-en)
+  * [🇯🇵 日本語マニュアル](./Home-ja)
+  * [🇰🇷 한국어 매뉴얼](./Home-ko)
 
 ---
 
-### 📚 核心技术手册
-* 🏠 [系统架构与工作流](./Home)
-* 🔑 [Token 权限与密钥配置](./Token-Setup)
-* 📒 [状态账本与 404 救援机制](./Ledger-and-Rescue)
-* 🛠️ [常见报错与排查指南](./Troubleshooting)
+### 🛠️ 运维控制台直达
+* [🏠 返回项目主页](../)
+* [🚀 Actions 运行监控](../actions)
+* [📒 状态账本 (sync_state.json)](../blob/main/sync_state.json)
+* [📋 搬运清单 (repos.txt)](../blob/main/repos.txt)
+* [⚙️ 工作流源码 (YAML)](../blob/main/.github/workflows/batch-mirror.yml)
