@@ -1,72 +1,72 @@
-<div align="center">
+# 🏠 OmniMirror Hub · Wiki ホーム
 
-<h1>📘 MIRROR HUB コア技術マニュアル</h1>
-<p><strong>状態機械コントラクト • 動的タイムアウト遮断 • バイナリ分割 • 404 全網救済プロトコル</strong></p>
+> 全自動 · 高耐障害 · レジューム可能なオープンソース資産の災害復旧とマルチソースミラー制御エンジン
 
-<p>
-  <a href="./Home">简体中文</a> &nbsp;•&nbsp;
-  <a href="./Home-zh-TW">繁體中文</a> &nbsp;•&nbsp;
-  <a href="./Home-en">English</a> &nbsp;•&nbsp;
-  <b>日本語</b> &nbsp;•&nbsp;
-  <a href="./Home-ko">한국어</a>
-</p>
+> 言語 / Language：[简体中文](Home) · [繁體中文](Home-TW) · [English](Home-EN) · **日本語** · [한국어](Home-KO)
 
-</div>
+OmniMirror Hub は GitHub Actions 上で動作する**全量漸進型の災害復旧制御システム**です。上流リポジトリの**ソースコード、Wiki、全 Release バイナリ、マルチアーキテクチャコンテナイメージ**を継続的にミラーへ蓄積し、上流の削除・添付の消去・サイズ超過・イメージ取得制限に対して自動フォールバックと全網レスキューを提供します。
 
 ---
 
-### 1. Release ライフサイクル状態機械 (FSM)
-
-ルートディレクトリの `sync_state.json` により各リポジトリの有限状態機械（FSM）を管理し、冪等性を保証します：
+## システム全体構成
 
 ```mermaid
-stateDiagram-v2
-    [*] --> Pending: 上流 API から全タグをページネーション取得
-    Pending --> Synced: 検証完了 & アセットアップロード成功
-    Pending --> Failed: ネットワーク変動 / timeout(124) 遮断
-    Failed --> Synced: 救済タスク 3回リトライ成功
-    Failed --> Rescued: 上流 HTTP 404 -> 公開ミラーから救出成功
-    Rescued --> Synced: 同期済み台帳へ記録
-    Failed --> ArchivedDead: HTTP 404 確定 & 公開バックアップなし
-    ArchivedDead --> [*]: 永久スキップし計算資源を解放
-    Synced --> [*]
+flowchart TD
+    A["トリガー：定時 / 手動 / マニフェスト変更"] --> B["repos.txt + sync_state.json"]
+    B --> C{"グローバル同時実行ロック"}
+    C --> D["ソース & Wiki<br/>clone + push 二重成功ゲート"]
+    C --> E["Release<br/>基準分割 · 1.9GB 分割 · 検証"]
+    C --> F["コンテナイメージ<br/>token · tags/list · imagetools"]
+    E --> G["フォールバック<br/>404 レスキュー / アーカイブ"]
+    D --> H["safe_jq 台帳 + コミット"]
+    E --> H
+    F --> H
+    G --> H
 ```
 
 ---
 
-### 2. 状態台帳データコントラクト (`sync_state.json` Schema)
+## 6 つの中核機能
 
-```json
-{
-  "dify": {
-    "gh_src": "dify-ai/dify",
-    "docker_src": "langgenius/dify-api",
-    "last_repo_push": "2026-11-26T04:00:00Z",
-    "baseline_time": "2026-11-01T00:00:00Z",
-    "history_completed": false,
-    "synced_releases": ["v0.10.0", "v0.9.9"],
-    "failed_releases": [
-      { "tag": "v0.8.5", "pre": "false" }
-    ],
-    "archived_dead": [
-      { "tag": "v0.1.0-alpha", "archived_at": "2026-11-26 04:12:00 UTC", "reason": "Confirmed HTTP 404 & no public mirror" }
-    ],
-    "synced_images": {
-      "latest": { "digest": "sha256:9f86d08...", "sync_time": "2026-11-26 04:15:00 UTC" }
-    }
-  }
-}
-```
+| # | 機能 | 実装 |
+| :--- | :--- | :--- |
+| 1 | **二重トラック制御** | `baseline_time` で分割。新規は無制限、履歴は `BATCH_SIZE` ずつ |
+| 2 | **1.9GB 分割** | `split -b 1900M -d -a 3` と `cat` / `copy /b` の復元手順を自動生成 |
+| 3 | **数学的検証** | `release_is_complete` がアセット名とサイズから分割数 N を算出 |
+| 4 | **Anti-404** | 403/429 と 404 を区別。保管済み資産を保護し、全網レスキュー |
+| 5 | **クロスレジストリ** | 匿名 Bearer Token + `/v2/.../tags/list` + Buildx Imagetools |
+| 6 | **エンジニアリング耐性** | 同時実行ロック、`safe_jq`、5h カットオフ、5h40m レッドライン、キープアライブ |
 
 ---
 
-### 3. 3層タイムアウト遮断モデル (Circuit Breaker Model)
+## 状態台帳
 
-GitHub Actions の `21600s`（6時間）強制終了制限を回避するため、単調増加クロック `T_start = WORKFLOW_START_EPOCH` で全工程を制御します：
+各プロジェクトは `sync_state.json` で独立したライフサイクルを維持します：
 
-1. **メインループソフト遮断 (`T_main = 18000s` / 5.0h)**：
-   **外層リポジトリループ**、**内層リリースループ**、**Dockerタグループ**の3箇所で `T_now - T_start > 18000` を常時監視し、到達時に進捗を即時コミットして終了します。
-2. **動的転送ウィンドウ (`REM_SEC`)**：
-   固定タイムアウトではなく残り安全時間 `REM_SEC = T_limit - (T_now - T_start)` を動的計算。`timeout`（終了コード `124`）で中断された場合は一時ディレクトリを即座に破棄し、**不完全なファイルのアップロードを厳禁**します。
-3. **救済タスクハード制限 (`T_rescue = 20400s` / 5.67h)**：
-   到達時に全リトライを停止し、`git pull --rebase --autostash` と最終コミット用に `1200s`（20分）を確実に確保します。
+- `baseline_time` — 初回作成時刻。新規/履歴の境界
+- `synced_releases` — 検証・保管済みの Release タグ
+- `failed_releases` — 一時的な失敗キュー。フォールバックで再試行
+- `archived_dead` — 全網で消失が確認されたリリース
+- `synced_images` — イメージタグ → `{digest, sync_time}`
+
+詳細 → [トラブルシューティングと運用（中文）](Troubleshooting-and-Maintenance)
+
+---
+
+## ドキュメント
+
+| ドキュメント | 内容 |
+| :--- | :--- |
+| [📘 ヘルプマニュアル](Help-JA) | クイックスタートと索引 |
+| [⚙️ 設定ガイド（中文）](Configuration-Guide) | `repos.txt`、トークン権限、スケジュール |
+| [🏗️ アーキテクチャとアルゴリズム（中文）](Architecture-and-Algorithms) | 二重トラック、分割計算、Anti-404 |
+| [🚑 トラブルシューティング](Troubleshooting-JA) | 診断と復旧 |
+
+---
+
+## 設計思想
+
+1. **進捗を失わない** — 状態はアトミックに保存・コミットされ、中断しても再開可能。
+2. **誤判定しない** — 完了 = アセット名レベルの検証であり、単なる存在確認ではない。
+3. **誤削除しない** — 保管済み資産は保護。再構築可能な不完全 Release のみ削除。
+4. **暴走しない** — 同時実行ロック、時間カットオフ、クォータ配慮。

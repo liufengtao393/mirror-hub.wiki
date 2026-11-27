@@ -1,72 +1,72 @@
-<div align="center">
+# 🏠 OmniMirror Hub · Wiki 홈
 
-<h1>📘 MIRROR HUB 핵심 기술 매뉴얼</h1>
-<p><strong>상태 머신 계약 • 동적 타임아웃 차단 • 바이너리 분할 • 404 전체 구조 프로토콜</strong></p>
+> 완전 자동 · 고장 복원력 · 이어받기 가능한 오픈소스 자산 재해 복구 및 다중 소스 미러 제어 엔진
 
-<p>
-  <a href="./Home">简体中文</a> &nbsp;•&nbsp;
-  <a href="./Home-zh-TW">繁體中文</a> &nbsp;•&nbsp;
-  <a href="./Home-en">English</a> &nbsp;•&nbsp;
-  <a href="./Home-ja">日本語</a> &nbsp;•&nbsp;
-  <b>한국어</b>
-</p>
+> 언어 / Language：[简体中文](Home) · [繁體中文](Home-TW) · [English](Home-EN) · [日本語](Home-JA) · **한국어**
 
-</div>
+OmniMirror Hub는 GitHub Actions에서 동작하는 **전량 점진형 재해 복구 제어 시스템**입니다. 업스트림 저장소의 **소스 코드, Wiki, 전체 Release 바이너리, 멀티 아키텍처 컨테이너 이미지**를 지속적으로 미러에 축적하고, 업스트림 삭제·첨부 정리·용량 초과·이미지 풀 제한에 대해 자동 폴백과 전網 구조를 제공합니다.
 
 ---
 
-### 1. Release 수명 주기 상태 머신 (FSM)
-
-루트 디렉터리의 `sync_state.json`을 통해 각 저장소의 유한 상태 머신(FSM)을 관리하여 멱등성을 보장합니다:
+## 시스템 전체 구조
 
 ```mermaid
-stateDiagram-v2
-    [*] --> Pending: 상위 API 페이지네이션 스캔
-    Pending --> Synced: 검증 통과 & 자산 업로드 성공
-    Pending --> Failed: 네트워크 오류 / timeout(124) 차단
-    Failed --> Synced: 구제 작업 3회 재시도 성공
-    Failed --> Rescued: 상위 HTTP 404 -> 공개 미러 구조 성공
-    Rescued --> Synced: 동기화 장부에 추가 기록
-    Failed --> ArchivedDead: HTTP 404 확정 & 공개 백업 없음
-    ArchivedDead --> [*]: 영구 건너뛰기 및 리소스 절약
-    Synced --> [*]
+flowchart TD
+    A["트리거: 크론 / 수동 / 매니페스트 변경"] --> B["repos.txt + sync_state.json"]
+    B --> C{"전역 동시성 락"}
+    C --> D["소스 & Wiki<br/>clone + push 이중 성공 게이트"]
+    C --> E["Release<br/>기준 분할 · 1.9GB 분할 · 검증"]
+    C --> F["컨테이너 이미지<br/>token · tags/list · imagetools"]
+    E --> G["폴백<br/>404 구조 / 아카이브"]
+    D --> H["safe_jq 원장 + 커밋"]
+    E --> H
+    F --> H
+    G --> H
 ```
 
 ---
 
-### 2. 상태 장부 데이터 계약 (`sync_state.json` Schema)
+## 6가지 핵심 기능
 
-```json
-{
-  "dify": {
-    "gh_src": "dify-ai/dify",
-    "docker_src": "langgenius/dify-api",
-    "last_repo_push": "2026-11-26T04:00:00Z",
-    "baseline_time": "2026-11-01T00:00:00Z",
-    "history_completed": false,
-    "synced_releases": ["v0.10.0", "v0.9.9"],
-    "failed_releases": [
-      { "tag": "v0.8.5", "pre": "false" }
-    ],
-    "archived_dead": [
-      { "tag": "v0.1.0-alpha", "archived_at": "2026-11-26 04:12:00 UTC", "reason": "Confirmed HTTP 404 & no public mirror" }
-    ],
-    "synced_images": {
-      "latest": { "digest": "sha256:9f86d08...", "sync_time": "2026-11-26 04:15:00 UTC" }
-    }
-  }
-}
-```
+| # | 기능 | 구현 |
+| :--- | :--- | :--- |
+| 1 | **이중 트랙 스케줄링** | `baseline_time` 기준. 신규는 무제한, 히스토리는 `BATCH_SIZE` |
+| 2 | **1.9GB 분할** | `split -b 1900M -d -a 3` 및 `cat` / `copy /b` 복원 안내 |
+| 3 | **수학적 검증** | `release_is_complete`가 자산명 + 크기로 분할 수 N 계산 |
+| 4 | **Anti-404** | 403/429와 404 구분. 보관 자산 보호. 전網 구조 |
+| 5 | **크로스 레지스트리** | 익명 Bearer Token + `/v2/.../tags/list` + Buildx Imagetools |
+| 6 | **엔지니어링 복원력** | 동시성 락, `safe_jq`, 5h 컷오프, 5h40m 레드라인, 키프얼라이브 |
 
 ---
 
-### 3. 3중 타임아웃 차단 수학 모델 (Circuit Breaker Model)
+## 상태 원장
 
-GitHub Actions의 단일 작업 `21600s`(6시간) 강제 종료 제한을 회피하기 위해 전역 단조 시계 `T_start = WORKFLOW_START_EPOCH`를 사용합니다:
+각 프로젝트는 `sync_state.json`에서 독립적인 수명 주기를 유지합니다:
 
-1. **메인 루프 소프트 차단 (`T_main = 18000s` / 5.0h)**：
-   **외부 저장소 루프**, **내부 릴리스 루프**, **Docker 태그 루프** 3곳에서 실시간으로 `T_now - T_start > 18000`을 검사하며, 도달 시 현재 진행 상황을 원자적으로 커밋하고 종료합니다.
-2. **동적 전송 윈도우 (`REM_SEC`)**：
-   고정 타임아웃 대신 남은 안전 예산 `REM_SEC = T_limit - (T_now - T_start)`을 동적으로 계산합니다. `timeout`(종료 코드 `124`)으로 중단되면 임시 폴더를 즉시 삭제하여 **불완전한 파일 업로드를 원천 차단**합니다.
-3. **구제 작업 하드 라인 (`T_rescue = 20400s` / 5.67h)**：
-   도달 시 모든 재시도를 즉시 중단하고 `git pull --rebase --autostash` 및 최종 푸시를 위해 `1200s`(20분)를 확보합니다.
+- `baseline_time` — 최초 생성 시각, 신규/히스토리 경계
+- `synced_releases` — 검증·보관된 Release 태그
+- `failed_releases` — 일시 실패 큐, 폴백에서 재시도
+- `archived_dead` — 전網에서 소멸 확인된 릴리스
+- `synced_images` — 이미지 태그 → `{digest, sync_time}`
+
+자세한 내용 → [문제 해결 및 운영(中文)](Troubleshooting-and-Maintenance)
+
+---
+
+## 문서
+
+| 문서 | 내용 |
+| :--- | :--- |
+| [📘 도움말](Help-KO) | 빠른 시작과 색인 |
+| [⚙️ 설정 가이드(中文)](Configuration-Guide) | `repos.txt`, 토큰 권한, 스케줄 |
+| [🏗️ 아키텍처와 알고리즘(中文)](Architecture-and-Algorithms) | 이중 트랙, 분할 계산, Anti-404 |
+| [🚑 문제 해결](Troubleshooting-KO) | 진단과 복구 |
+
+---
+
+## 설계 철학
+
+1. **진행을 잃지 않는다** — 상태는 원자적으로 저장·커밋되며 어떤 중단도 이어받기 가능.
+2. **오판하지 않는다** — 완료 = 자산명 수준 검증, 단순 존재 확인이 아님.
+3. **잘못 삭제하지 않는다** — 보관 자산은 보호, 재구성 가능한 불완전 Release만 삭제.
+4. **통제 불능이 되지 않는다** — 동시성 락, 시간 컷오프, 쿼터 고려.

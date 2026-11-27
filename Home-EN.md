@@ -1,8 +1,8 @@
-# 馃彔 OmniMirror Hub 路 Wiki Home
+# 🏠 OmniMirror Hub · Wiki Home
 
-> Fully automated 路 fault-tolerant 路 resumable open-source asset disaster recovery and multi-source mirror engine
+> Fully automated · fault-tolerant · resumable open-source asset disaster recovery and multi-source mirror engine
 
-> Language: [绠€浣撲腑鏂嘳(Home) 路 [绻侀珨涓枃](Home-TW) 路 **English** 路 [鏃ユ湰瑾瀅(Home-JA) 路 [頃滉淡鞏碷(Home-KO)
+> Language: [简体中文](Home) · [繁體中文](Home-TW) · **English** · [日本語](Home-JA) · [한국어](Home-KO)
 
 OmniMirror Hub is a **full-coverage progressive disaster-recovery control system** running on GitHub Actions. It continuously archives upstream **source code, Wiki, full Release binaries, and multi-arch container images** into your own controllable mirror, with automatic fallback and cross-repo rescue.
 
@@ -15,8 +15,8 @@ flowchart TD
     A["Triggers: cron / dispatch / manifest change"] --> B["repos.txt + sync_state.json"]
     B --> C{"Global concurrency lock"}
     C --> D["Source & Wiki<br/>clone + push dual-success gate"]
-    C --> E["Releases<br/>baseline split 路 1.9GB chunking 路 verify"]
-    C --> F["Images<br/>token 路 tags/list 路 imagetools"]
+    C --> E["Releases<br/>baseline split · 1.9GB chunking · verify"]
+    C --> F["Images<br/>token · tags/list · imagetools"]
     E --> G["Fallback<br/>404 rescue / archive"]
     D --> H["safe_jq ledger + commit"]
     E --> H
@@ -43,13 +43,13 @@ flowchart TD
 
 Each project keeps an independent lifecycle in `sync_state.json`:
 
-- `baseline_time` 鈥?creation time, the new/history split line
-- `synced_releases` 鈥?verified and archived Release tags
-- `failed_releases` 鈥?transient failures, retried by the fallback stage
-- `archived_dead` 鈥?releases confirmed gone across the whole network
-- `synced_images` 鈥?image tag 鈫?`{digest, sync_time}`
+- `baseline_time` — creation time, the new/history split line
+- `synced_releases` — verified and archived Release tags
+- `failed_releases` — transient failures, retried by the fallback stage
+- `archived_dead` — releases confirmed gone across the whole network
+- `synced_images` — image tag → `{digest, sync_time}`
 
-Full field reference 鈫?[Troubleshooting & Maintenance (涓枃)](Troubleshooting-and-Maintenance)
+Full field reference → [Troubleshooting & Maintenance (中文)](Troubleshooting-and-Maintenance)
 
 ---
 
@@ -57,16 +57,16 @@ Full field reference 鈫?[Troubleshooting & Maintenance (涓枃)](Troubleshoo
 
 | Doc | Contents |
 | :--- | :--- |
-| [馃摌 Help Manual](Help-EN) | Quick start and documentation index |
-| [鈿欙笍 Configuration Guide (涓枃)](Configuration-Guide) | `repos.txt`, token scopes, scheduling |
-| [馃彈锔?Architecture & Algorithms (涓枃)](Architecture-and-Algorithms) | dual-track, chunk math, Anti-404 |
-| [馃殤 Troubleshooting](Troubleshooting-EN) | diagnosis and recovery |
+| [📘 Help Manual](Help-EN) | Quick start and documentation index |
+| [⚙️ Configuration Guide (中文)](Configuration-Guide) | `repos.txt`, token scopes, scheduling |
+| [🏗️ Architecture & Algorithms (中文)](Architecture-and-Algorithms) | dual-track, chunk math, Anti-404 |
+| [🚑 Troubleshooting](Troubleshooting-EN) | diagnosis and recovery |
 
 ---
 
 ## Design Philosophy
 
-1. **Never lose progress** 鈥?every state is persisted atomically and committed; any interruption resumes cleanly.
-2. **Never misjudge** 鈥?"done" means asset-level verification, not mere existence.
-3. **Never delete wrongly** 鈥?archived assets are protected; only rebuildable partial releases are removed.
-4. **Never run out of control** 鈥?concurrency lock, time cutoff, quota-aware pacing.
+1. **Never lose progress** — every state is persisted atomically and committed; any interruption resumes cleanly.
+2. **Never misjudge** — "done" means asset-level verification, not mere existence.
+3. **Never delete wrongly** — archived assets are protected; only rebuildable partial releases are removed.
+4. **Never run out of control** — concurrency lock, time cutoff, quota-aware pacing.

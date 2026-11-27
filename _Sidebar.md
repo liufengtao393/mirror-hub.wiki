@@ -6,11 +6,11 @@
 
 ## 🌐 语言 / Language
 
-- [简体中文](../)
-- [繁體中文](../blob/main/README_TW.md)
-- [English](../blob/main/README_EN.md)
-- [日本語](../blob/main/README_JA.md)
-- [한국어](../blob/main/README_KO.md)
+- [简体中文](Home)
+- [繁體中文](Home-TW)
+- [English](Home-EN)
+- [日本語](Home-JA)
+- [한국어](Home-KO)
 
 ---
 
