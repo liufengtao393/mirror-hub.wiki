@@ -1,72 +1,132 @@
-<div align="center">
+# 🏠 OmniMirror Hub · Wiki 首页
 
-<h1>📘 MIRROR HUB 核心技术手册</h1>
-<p><strong>状态机契约 • 动态时间熔断模型 • 流式二进制分卷 • 404 全网救援协议</strong></p>
+> 全自动 · 高容错 · 断点续传的开源数字资产容灾与多源镜像总控引擎
 
-<p>
-  <b>简体中文</b> &nbsp;•&nbsp;
-  <a href="./Home-zh-TW">繁體中文</a> &nbsp;•&nbsp;
-  <a href="./Home-en">English</a> &nbsp;•&nbsp;
-  <a href="./Home-ja">日本語</a> &nbsp;•&nbsp;
-  <a href="./Home-ko">한국어</a>
-</p>
-
-</div>
+OmniMirror Hub 是一套运行在 GitHub Actions 上的**全量渐进式容灾总控系统**。它把上游仓库的**源码、Wiki、全量 Release 二进制、多架构容器镜像**持续沉淀为你可控的镜像资产，并在上游删库、附件被清理、超大文件超限、镜像拉取受限等场景下提供自动兜底与全网救援。
 
 ---
 
-### 1. Release 生命周期状态机 (FSM)
-
-系统通过根目录下的 `sync_state.json` 维护每个仓库的有限状态机（FSM），彻底杜绝重复搬运与死循环：
+## 系统全景架构
 
 ```mermaid
-stateDiagram-v2
-    [*] --> Pending: 扫描上游 API 获取全量 Tag
-    Pending --> Synced: 校验通过 & 资产上传成功
-    Pending --> Failed: 网络波动 / timeout(124) 熔断
-    Failed --> Synced: 兜底任务 3 次重试成功
-    Failed --> Rescued: 上游 HTTP 404 -> 全网高星库抢救成功
-    Rescued --> Synced: 补录至已同步账本
-    Failed --> ArchivedDead: 确认 HTTP 404 且全网无备份
-    ArchivedDead --> [*]: 永久跳过，释放算力
-    Synced --> [*]
+flowchart TD
+    subgraph ENTRY["触发入口"]
+        A1["定时 06:00 / 18:00 UTC"]
+        A2["workflow_dispatch<br/>batch_size 参数"]
+        A3["push: repos.txt 变更"]
+    end
+
+    A1 --> B["读取 repos.txt + sync_state.json"]
+    A2 --> B
+    A3 --> B
+
+    B --> C{"逐项目调度<br/>concurrency 全局锁"}
+
+    subgraph SOURCE["源码 / Wiki 轨道"]
+        C --> D["git clone --mirror"]
+        D --> D1{"Clone 成功?"}
+        D1 -- 否 --> D2["不更新 last_repo_push<br/>下轮重试"]
+        D1 -- 是 --> D3["git push --mirror"]
+        D3 --> D4{"Push 成功?"}
+        D4 -- 是 --> D5["更新 last_repo_push<br/>双成功门控"]
+        D4 -- 否 --> D2
+    end
+
+    subgraph RELEASE["Release 双轨轨道"]
+        C --> E["分页拉取源 Release 列表"]
+        E --> F{"published_at > baseline_time ?"}
+        F -- 是 --> F1["追新轨道<br/>无上限即时搬运"]
+        F -- 否 --> F2["历史轨道<br/>每轮 BATCH_SIZE 个"]
+        F1 --> G{"单文件 > 1.9GB ?"}
+        F2 --> G
+        G -- 是 --> G1["split -b 1900M 分卷<br/>生成还原说明"]
+        G -- 否 --> G2["原样下载"]
+        G1 --> H["release_is_complete 校验"]
+        G2 --> H
+    end
+
+    subgraph IMAGE["容器镜像轨道"]
+        C --> I["解析 Registry<br/>Docker Hub / GHCR / LSCR"]
+        I --> I1["匿名 Bearer Token<br/>/v2/&lt;repo&gt;/tags/list"]
+        I1 --> I2["digest 比对"]
+        I2 --> I3["buildx imagetools create<br/>多架构透传"]
+    end
+
+    subgraph FALLBACK["压轴兜底与救援"]
+        H --> J["failed_releases 队列"]
+        J --> K{"HTTP 404 ?"}
+        K -- 否 --> K1["保留队列<br/>下轮重试"]
+        K -- 是 --> K2{"目标端已存在?"}
+        K2 -- 是 --> K3["绝对保护<br/>回填 synced"]
+        K2 -- 否 --> K4["全网高星同名镜像 / Fork 救援"]
+        K4 --> K5{"找到备份?"}
+        K5 -- 是 --> K6["恢复入 synced_releases"]
+        K5 -- 否 --> K7["归档 archived_dead"]
+    end
+
+    D5 --> L["safe_jq 原子写账本"]
+    H --> L
+    I3 --> L
+    K3 --> L
+    K6 --> L
+    K7 --> L
+    L --> M["git commit + push<br/>[skip ci]"]
 ```
 
 ---
 
-### 2. 状态账本数据契约 (`sync_state.json` Schema)
+## 六大核心能力
 
-```json
+| # | 能力 | 关键实现 |
+| :--- | :--- | :--- |
+| 1 | **双轨制调度** | `baseline_time` 分界；追新无上限，历史按 `BATCH_SIZE` 渐进 |
+| 2 | **1.9GB 分卷** | `split -b 1900M -d -a 3`，自动写入 `cat` / `copy /b` 还原说明 |
+| 3 | **数学校验** | `release_is_complete` 按资产名 + 字节大小推算分卷数 N，识别半成品 |
+| 4 | **Anti-404** | 区分 403/429 与 404；已入库资产绝对保护；全网救援 + 绝版归档 |
+| 5 | **跨源镜像** | 匿名 Bearer Token + `/v2/.../tags/list` + Buildx Imagetools 多架构透传 |
+| 6 | **工程韧性** | 全局 concurrency 锁、`safe_jq` 原子写、5h 熔断、5h40m 红线、保活 |
+
+---
+
+## 状态账本一目了然
+
+每个项目在 `sync_state.json` 中维护独立的生命周期：
+
+```
 {
-  "dify": {
-    "gh_src": "dify-ai/dify",
-    "docker_src": "langgenius/dify-api",
-    "last_repo_push": "2026-11-26T04:00:00Z",
-    "baseline_time": "2026-11-01T00:00:00Z",
-    "history_completed": false,
-    "synced_releases": ["v0.10.0", "v0.9.9"],
-    "failed_releases": [
-      { "tag": "v0.8.5", "pre": "false" }
-    ],
-    "archived_dead": [
-      { "tag": "v0.1.0-alpha", "archived_at": "2026-11-26 04:12:00 UTC", "reason": "Confirmed HTTP 404 & no public mirror" }
-    ],
+  "n8n": {
+    "gh_src": "n8n-io/n8n",
+    "docker_src": "docker.n8n.io/n8nio/n8n",
+    "baseline_time": "2025-01-01T00:00:00Z",
+    "synced_releases": ["n8n@1.80.0", "..."],
+    "failed_releases": [{ "tag": "n8n@1.79.0", "pre": "false" }],
+    "archived_dead": [],
     "synced_images": {
-      "latest": { "digest": "sha256:9f86d08...", "sync_time": "2026-11-26 04:15:00 UTC" }
-    }
+      "latest": { "digest": "sha256:...", "sync_time": "2025-01-02 06:10:00 UTC" }
+    },
+    "last_repo_push": "2025-01-02T05:50:00Z",
+    "history_completed": false
   }
 }
 ```
 
+详细字段解释见 [故障排查与运维](Troubleshooting-and-Maintenance)。
+
 ---
 
-### 3. 三层时间熔断数学模型 (Circuit Breaker Model)
+## 文档导航
 
-为绝对规避 GitHub Actions 单 Job `21600s`（6 小时）强杀限制，流水线引入全局单调时钟 `T_start = WORKFLOW_START_EPOCH`：
+| 文档 | 内容 |
+| :--- | :--- |
+| [⚙️ 配置指南](Configuration-Guide) | `repos.txt` 全场景、密钥权限、调度参数 |
+| [🏗️ 架构与算法](Architecture-and-Algorithms) | 双轨调度、分卷数学、Anti-404 深度解析 |
+| [🚑 故障排查与运维](Troubleshooting-and-Maintenance) | 账本字段、无损体检恢复、限流应对 |
 
-1. **主流程软熔断 (`T_main = 18000s` / 5.0h)**：
-   在**仓库外层循环**、**Release 内层循环**、**Docker Tag 内层循环**三个探针点实时评估 `T_now - T_start > 18000`。一旦触发，置位 `TIMEOUT_TRIGGERED=1`，原子提交当前项目进度后立即退出主流程。
-2. **动态传输窗口 (`REM_SEC`)**：
-   单次资产下载与上传不再使用死板的固定超时，而是实时计算剩余安全预算：`REM_SEC = T_limit - (T_now - T_start)`。若 `REM_SEC < 60`，直接拒绝启动新传输；若传输被 `timeout` 掐断（退出码 `124`），立即销毁临时目录 `release_assets` 并记入 `failed_releases`，**严禁上传残缺二进制文件**。
-3. **兜底任务硬红线 (`T_rescue = 20400s` / 5.67h)**：
-   压轴救援任务一旦触及 `20400s` 立即熔断所有重试循环，强行留出最后 `1200s`（20 分钟）用于执行 `git pull --rebase --autostash` 乐观锁变基与最终状态推送。
+---
+
+## 设计哲学
+
+1. **永不丢进度**：所有状态落盘 `sync_state.json`，原子写入 + 提交；任何中断都可断点续传。
+2. **永不误判**：完成 = 资产名级校验，不是“文件存在”；绝版 = 确认 404 且目标无存档。
+3. **永不误删**：已入库资产绝对保护；半成品仅删除可重建的残缺 Release。
+4. **永不失控**：全局并发锁 + 时间熔断 + 配额规避，长周期稳定推进。
