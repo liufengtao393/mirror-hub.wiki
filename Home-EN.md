@@ -1,72 +1,72 @@
-<div align="center">
+# 馃彔 OmniMirror Hub 路 Wiki Home
 
-<h1>📘 MIRROR HUB TECHNICAL MANUAL</h1>
-<p><strong>State Machine Contract • Dynamic Circuit Breaker • Binary Chunking • 404 Rescue Protocol</strong></p>
+> Fully automated 路 fault-tolerant 路 resumable open-source asset disaster recovery and multi-source mirror engine
 
-<p>
-  <a href="./Home">简体中文</a> &nbsp;•&nbsp;
-  <a href="./Home-zh-TW">繁體中文</a> &nbsp;•&nbsp;
-  <b>English</b> &nbsp;•&nbsp;
-  <a href="./Home-ja">日本語</a> &nbsp;•&nbsp;
-  <a href="./Home-ko">한국어</a>
-</p>
+> Language: [绠€浣撲腑鏂嘳(Home) 路 [绻侀珨涓枃](Home-TW) 路 **English** 路 [鏃ユ湰瑾瀅(Home-JA) 路 [頃滉淡鞏碷(Home-KO)
 
-</div>
+OmniMirror Hub is a **full-coverage progressive disaster-recovery control system** running on GitHub Actions. It continuously archives upstream **source code, Wiki, full Release binaries, and multi-arch container images** into your own controllable mirror, with automatic fallback and cross-repo rescue.
 
 ---
 
-### 1. Release Lifecycle State Machine (FSM)
-
-The engine maintains a deterministic Finite State Machine via `sync_state.json` in the repository root to guarantee idempotency:
+## System Architecture
 
 ```mermaid
-stateDiagram-v2
-    [*] --> Pending: Paginate Upstream Release API
-    Pending --> Synced: Verified & Uploaded
-    Pending --> Failed: Network Error / timeout(124)
-    Failed --> Synced: Rescue Job 3x Retry Succeeded
-    Failed --> Rescued: Upstream HTTP 404 -> Public Mirror Found
-    Rescued --> Synced: Recorded in Ledger
-    Failed --> ArchivedDead: Confirmed HTTP 404 & No Public Mirror
-    ArchivedDead --> [*]: Permanently Skipped
-    Synced --> [*]
+flowchart TD
+    A["Triggers: cron / dispatch / manifest change"] --> B["repos.txt + sync_state.json"]
+    B --> C{"Global concurrency lock"}
+    C --> D["Source & Wiki<br/>clone + push dual-success gate"]
+    C --> E["Releases<br/>baseline split 路 1.9GB chunking 路 verify"]
+    C --> F["Images<br/>token 路 tags/list 路 imagetools"]
+    E --> G["Fallback<br/>404 rescue / archive"]
+    D --> H["safe_jq ledger + commit"]
+    E --> H
+    F --> H
+    G --> H
 ```
 
 ---
 
-### 2. Ledger Data Contract (`sync_state.json` Schema)
+## Six Core Capabilities
 
-```json
-{
-  "dify": {
-    "gh_src": "dify-ai/dify",
-    "docker_src": "langgenius/dify-api",
-    "last_repo_push": "2026-11-26T04:00:00Z",
-    "baseline_time": "2026-11-01T00:00:00Z",
-    "history_completed": false,
-    "synced_releases": ["v0.10.0", "v0.9.9"],
-    "failed_releases": [
-      { "tag": "v0.8.5", "pre": "false" }
-    ],
-    "archived_dead": [
-      { "tag": "v0.1.0-alpha", "archived_at": "2026-11-26 04:12:00 UTC", "reason": "Confirmed HTTP 404 & no public mirror" }
-    ],
-    "synced_images": {
-      "latest": { "digest": "sha256:9f86d08...", "sync_time": "2026-11-26 04:15:00 UTC" }
-    }
-  }
-}
-```
+| # | Capability | Key implementation |
+| :--- | :--- | :--- |
+| 1 | **Dual-track scheduling** | `baseline_time` split; new releases unlimited, history by `BATCH_SIZE` |
+| 2 | **1.9GB chunking** | `split -b 1900M -d -a 3` plus generated `cat` / `copy /b` restore notes |
+| 3 | **Mathematical verification** | `release_is_complete` derives chunk count N from asset name + size |
+| 4 | **Anti-404** | Distinguishes 403/429 from 404; archived assets protected; cross-repo rescue |
+| 5 | **Cross-registry** | Anonymous Bearer Token + `/v2/.../tags/list` + Buildx Imagetools |
+| 6 | **Engineering resilience** | concurrency lock, `safe_jq`, 5h cutoff, 5h40m red line, keep-alive |
 
 ---
 
-### 3. Three-Tier Circuit Breaker Model
+## Ledger at a Glance
 
-To strictly prevent GitHub Actions from killing jobs at the `21600s` (6-hour) hard limit, a global monotonic clock `T_start = WORKFLOW_START_EPOCH` governs all steps:
+Each project keeps an independent lifecycle in `sync_state.json`:
 
-1. **Main Loop Soft Cutoff (`T_main = 18000s` / 5.0h)**:
-   Evaluated continuously inside **outer repo loops**, **inner release loops**, and **Docker tag loops**. Upon breach, `TIMEOUT_TRIGGERED=1` commits current progress atomically before exiting.
-2. **Dynamic Transfer Window (`REM_SEC`)**:
-   Instead of static timeouts, asset transfers compute remaining safe budget dynamically: `REM_SEC = T_limit - (T_now - T_start)`. If `timeout` terminates a download with exit code `124`, `release_assets` is purged immediately to prevent corrupted partial uploads.
-3. **Rescue Hard Cutoff (`T_rescue = 20400s` / 5.67h)**:
-   Halts all retry loops at `20400s`, reserving a guaranteed `1200s` (20-minute) window for `git pull --rebase --autostash` conflict resolution and final ledger push.
+- `baseline_time` 鈥?creation time, the new/history split line
+- `synced_releases` 鈥?verified and archived Release tags
+- `failed_releases` 鈥?transient failures, retried by the fallback stage
+- `archived_dead` 鈥?releases confirmed gone across the whole network
+- `synced_images` 鈥?image tag 鈫?`{digest, sync_time}`
+
+Full field reference 鈫?[Troubleshooting & Maintenance (涓枃)](Troubleshooting-and-Maintenance)
+
+---
+
+## Documentation
+
+| Doc | Contents |
+| :--- | :--- |
+| [馃摌 Help Manual](Help-EN) | Quick start and documentation index |
+| [鈿欙笍 Configuration Guide (涓枃)](Configuration-Guide) | `repos.txt`, token scopes, scheduling |
+| [馃彈锔?Architecture & Algorithms (涓枃)](Architecture-and-Algorithms) | dual-track, chunk math, Anti-404 |
+| [馃殤 Troubleshooting](Troubleshooting-EN) | diagnosis and recovery |
+
+---
+
+## Design Philosophy
+
+1. **Never lose progress** 鈥?every state is persisted atomically and committed; any interruption resumes cleanly.
+2. **Never misjudge** 鈥?"done" means asset-level verification, not mere existence.
+3. **Never delete wrongly** 鈥?archived assets are protected; only rebuildable partial releases are removed.
+4. **Never run out of control** 鈥?concurrency lock, time cutoff, quota-aware pacing.
